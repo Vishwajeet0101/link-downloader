@@ -23,6 +23,8 @@ SETTINGS = HERE / "settings.json"
 # CLOUD=1: running as a public website. Then nobody counts as "the laptop", the PIN comes from the
 # APP_PIN secret, and laptop-only buttons (open folder, update, quit, QR) are off.
 CLOUD = os.environ.get("CLOUD") == "1"
+# The website is open to everyone unless LOCK=1 is set on Render (then APP_PIN is needed again).
+OPEN = CLOUD and os.environ.get("LOCK") != "1"
 PORT = int(os.environ.get("PORT") or 8770)
 
 
@@ -149,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def _authorized(self, query):
-        if self._local():
+        if self._local() or OPEN:
             return True
         pin = self.headers.get("X-Pin") or parse_qs(query).get("pin", [""])[0]
         result = Guard.check(pin)
@@ -159,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
                    {"error": "Too many wrong PINs - wait 30 seconds." if result == "locked"
                     else "Wrong PIN." if CLOUD else "Wrong PIN. Scan the QR code on the laptop again.", "needPin": True})
         return False
+
+    def _visitor(self):
+        """Visitor's IP: on Render the real one is the first entry of X-Forwarded-For."""
+        return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -251,8 +257,12 @@ class Handler(BaseHTTPRequestHandler):
             if not link.startswith(("http://", "https://")) or not (is_video or plain or option in {o[0] for o in engine.AUDIO_OPTIONS}):
                 return self._json(400, {"error": "Pick a format first."})
             if relay.VIA_LAPTOP.get(link) and relay.online():
-                return self._json(200, {"id": relay.download_via_laptop(
-                    link, option, body.get("title", ""), int(body.get("count") or 1), body.get("label", "") if is_video else "")})
+                job_id = relay.download_via_laptop(link, option, body.get("title", ""), int(body.get("count") or 1),
+                                                   body.get("label", "") if is_video else "", self._visitor())
+                if not job_id:
+                    return self._json(429, {"error": f"You've reached the YouTube/Instagram limit ({relay.PER_HOUR} downloads "
+                                                     "an hour). Try again a bit later."})
+                return self._json(200, {"id": job_id})
             if not plain and not engine.ffmpeg_dir():
                 return self._json(400, {"error": "ffmpeg is missing on the laptop. Run: winget install Gyan.FFmpeg"})
             job_id = engine.start_download(link, option, body.get("title", ""), int(body.get("count") or 1),

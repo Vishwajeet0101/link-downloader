@@ -144,7 +144,7 @@ def friendly_error(e):
         return (f"{site} needs a login for this (private post, or it is limiting downloads). "
                 "Put a cookies.txt from your browser in the Downloader folder and try again.")
     if "larger than max-filesize" in low or "file is larger" in low:
-        return "That file is too big for the online version (limit 2 GB). Pick a lower quality."
+        return "That file is too big for the online version (limit 500 MB through the laptop, 2 GB otherwise). Pick a lower quality."
     if "video unavailable" in low or "404" in low:
         return "That video is unavailable (deleted, private or blocked in your country)."
     if ("timed out" in low or "getaddrinfo" in low) and tag and tag.group(1) != "generic":
@@ -348,8 +348,8 @@ _lock = threading.Lock()
 
 def _download_opts(option, job, out):
     opts = _base_opts() | {"noplaylist": True, "paths": {"home": str(out), "temp": str(out / ".temp")}}
-    if CLOUD:
-        opts["max_filesize"] = 2 * 1024 ** 3
+    if CLOUD or job.get("max_bytes"):
+        opts["max_filesize"] = job.get("max_bytes") or 2 * 1024 ** 3
     if option.startswith("f:"):
         fid = option[2:]
         label = job.get("label") or fid.upper()
@@ -418,7 +418,7 @@ def _fetch(url, dest, job, part=0, parts=1):
     req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
     with urllib.request.urlopen(req, timeout=30) as r:
         total, done, t0 = int(r.headers.get("Content-Length") or 0), 0, time.time()
-        if CLOUD and total > 2 * 1024 ** 3:
+        if (CLOUD or job.get("max_bytes")) and total > (job.get("max_bytes") or 2 * 1024 ** 3):
             raise RuntimeError("larger than max-filesize")
         ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not dest.suffix and ctype in IMAGE_EXT:
@@ -488,13 +488,14 @@ def _run(job, url, option, out):
         job.update(status="error", error=friendly_error(e))
 
 
-def start_download(url, option, title="", count=1, label="", out_dir=None):
-    """out_dir: where the file goes (the website relay uses a temp folder instead of Downloads)."""
+def start_download(url, option, title="", count=1, label="", out_dir=None, max_bytes=0):
+    """out_dir/max_bytes: the website relay uses a temp folder instead of Downloads, and a size limit."""
     job_id = uuid.uuid4().hex[:10]
     stages = (count or 1) * (2 if option[:1] == "v" else 1)     # video = 2 streams (picture + sound)
     label = "".join(ch for ch in str(label) if ch.isalnum())[:10]     # e.g. "1080p"
     job = {"id": job_id, "status": "starting", "percent": 0, "speed": "", "eta": "", "title": title, "label": label,
-           "option": option, "count": count or 1, "stage": 0, "stages": stages, "started": time.time()}
+           "option": option, "count": count or 1, "stage": 0, "stages": stages, "started": time.time(),
+           "max_bytes": max_bytes}
     with _lock:
         JOBS[job_id] = job
     threading.Thread(target=_run, args=(job, url, option, Path(out_dir) if out_dir else OUT_DIR), daemon=True).start()

@@ -31,6 +31,10 @@ _tasks = []                     # waiting for the laptop
 _cond = threading.Condition()
 _answers = {}                   # info task id -> result from the laptop
 _last_seen = 0.0
+# the website is public, so protect the laptop's hotspot: per-visitor limit, file size limit, 2 at a time
+PER_HOUR = 6
+MAX_BYTES = 500 * 1024 ** 2
+_used = {}                      # visitor IP -> times of their laptop downloads
 VIA_LAPTOP = {}                 # url -> True when its info came from the laptop (its download goes there too)
 
 
@@ -90,17 +94,30 @@ def save_answer(tid, body):
         _answers[tid] = body
 
 
-def download_via_laptop(url, option, title, count, label):
+def allow(visitor):
+    now = time.time()
+    times = [t for t in _used.get(visitor, []) if now - t < 3600]
+    if len(times) >= PER_HOUR:
+        _used[visitor] = times
+        return False
+    _used[visitor] = times + [now]
+    return True
+
+
+def download_via_laptop(url, option, title, count, label, visitor):
+    """Returns the job id, or None when this visitor has used up their hourly laptop downloads."""
     for job in list(engine.JOBS.values()):       # same video asked again (impatient retry) -> join the running one
         if job.get("laptop") and job.get("url") == url and job["option"] == option and job["status"] not in ("done", "error"):
             return job["id"]
+    if not allow(visitor):
+        return None
     job_id = uuid.uuid4().hex[:10]
     job = {"id": job_id, "status": "starting", "percent": 0, "speed": "", "eta": "", "title": title,
            "label": label, "option": option, "count": count or 1, "stage": 0, "stages": 1,
            "started": time.time(), "laptop": True, "url": url}
     engine.JOBS[job_id] = job
     _push({"type": "download", "id": job_id, "url": url, "option": option, "title": title,
-           "count": count, "label": label})
+           "count": count, "label": label, "max_bytes": MAX_BYTES})
     return job_id
 
 
@@ -117,8 +134,8 @@ def receive_file(job_id, name, length, stream):
     job = engine.JOBS.get(job_id)
     if not job or not job.get("laptop"):
         return False
-    if length > 2 * 1024 ** 3:
-        job.update(status="error", error="That file is too big for the online version (limit 2 GB). Pick a lower quality.")
+    if length > MAX_BYTES:
+        job.update(status="error", error="That file is too big for the online version (limit 500 MB). Pick a lower quality.")
         return False
     name = "".join(c for c in Path(name).name if c not in '<>:"/\\|?*').strip()[:150] or "download"
     engine.OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -161,6 +178,7 @@ class Worker:
         self.key = key
         self.status = "starting"
         self.tmp = Path(tempfile.gettempdir()) / "LinkDownloaderRelay"
+        self.slots = threading.Semaphore(2)      # hotspot upload is slow: 2 website downloads at a time
 
     def _call(self, method, path, body=None, data=None, headers=None, timeout=40):
         h = {"X-Relay-Key": self.key} | (headers or {})
@@ -200,11 +218,24 @@ class Worker:
     def _download(self, task):
         jid = task["id"]
         out = self.tmp / jid
+        if not self.slots.acquire(blocking=False):
+            try:
+                self._call("POST", "/relay/job/" + jid, {"status": "queued"})
+            except Exception:  # noqa: BLE001
+                pass
+            self.slots.acquire()
+        try:
+            self._download_one(task, jid, out)
+        finally:
+            self.slots.release()
+
+    def _download_one(self, task, jid, out):
         try:
             if not _public_url(task["url"]):
                 raise RuntimeError("That link points to a home/local network address - not allowed.")
             local_id = engine.start_download(task["url"], task["option"], task.get("title", ""),
-                                             int(task.get("count") or 1), task.get("label", ""), out_dir=out)
+                                             int(task.get("count") or 1), task.get("label", ""), out_dir=out,
+                                             max_bytes=int(task.get("max_bytes") or 500 * 1024 ** 2))
             job, sent = engine.JOBS[local_id], None
             while job["status"] not in ("done", "error"):
                 now = {k: job.get(k) for k in ("status", "percent", "speed", "eta")}
