@@ -576,7 +576,7 @@ async function poll(id) {
   $("barFill").style.width = j.percent + "%";
   if (j.status === "downloading") $("progText").textContent = `${Math.floor(j.percent)}%  ·  ${j.speed || ""}  ·  ${j.eta ? j.eta + " left" : ""}`;
   else if (j.status === "processing") $("progText").textContent = "Finishing up (joining video + audio / converting)…";
-  else if (j.status === "sending") $("progText").textContent = `Laptop is sending the file here… ${Math.floor(j.percent)}%`;
+  else if (j.status === "sending") $("progText").textContent = `Laptop is sending the file here… ${Math.floor(j.percent)}%  ·  ${j.speed || ""}  ·  ${j.eta ? j.eta + " left" : ""}`;
   else if (j.status === "queued") $("progText").textContent = "Waiting - other downloads are running, yours is next…";
   if (j.status === "done") return finished(j);
   if (j.status === "error") { $("prog").classList.add("hide"); $("dlErr").textContent = j.error; $("dl").disabled = false; return; }

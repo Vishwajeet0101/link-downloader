@@ -91,10 +91,13 @@ def save_answer(tid, body):
 
 
 def download_via_laptop(url, option, title, count, label):
+    for job in list(engine.JOBS.values()):       # same video asked again (impatient retry) -> join the running one
+        if job.get("laptop") and job.get("url") == url and job["option"] == option and job["status"] not in ("done", "error"):
+            return job["id"]
     job_id = uuid.uuid4().hex[:10]
     job = {"id": job_id, "status": "starting", "percent": 0, "speed": "", "eta": "", "title": title,
            "label": label, "option": option, "count": count or 1, "stage": 0, "stages": 1,
-           "started": time.time(), "laptop": True}
+           "started": time.time(), "laptop": True, "url": url}
     engine.JOBS[job_id] = job
     _push({"type": "download", "id": job_id, "url": url, "option": option, "title": title,
            "count": count, "label": label})
@@ -129,7 +132,6 @@ def receive_file(job_id, name, length, stream):
                 break
             f.write(chunk)
             left -= len(chunk)
-            job["percent"] = round((length - left) / max(length, 1) * 100, 1)
     if left:
         part.unlink(missing_ok=True)
         job.update(status="error", error="The upload from the laptop broke off. Try again.")
@@ -212,12 +214,17 @@ class Worker:
                 time.sleep(1)
             if job["status"] == "error":
                 raise RuntimeError(job["error"])
-            self._call("POST", "/relay/job/" + jid, {"status": "sending", "percent": 0, "speed": "", "eta": ""})
             path = Path(job["path"])
+            size = path.stat().st_size
             with open(path, "rb") as f:
-                self._call("PUT", f"/relay/upload/{jid}?name={quote(path.name)}", data=f, timeout=600,
-                           headers={"Content-Length": str(path.stat().st_size),
-                                    "Content-Type": "application/octet-stream"})
+                counted = _Counting(f)
+                done = threading.Event()
+                threading.Thread(target=self._upload_progress, args=(jid, counted, size, done), daemon=True).start()
+                try:
+                    self._call("PUT", f"/relay/upload/{jid}?name={quote(path.name)}", data=counted, timeout=600,
+                               headers={"Content-Length": str(size), "Content-Type": "application/octet-stream"})
+                finally:
+                    done.set()
         except Exception as e:  # noqa: BLE001
             try:
                 self._call("POST", "/relay/job/" + jid, {"status": "error", "error": engine.friendly_error(e)})
@@ -225,6 +232,29 @@ class Worker:
                 pass
         finally:
             shutil.rmtree(out, ignore_errors=True)
+
+    def _upload_progress(self, jid, counted, size, done):
+        t0 = time.time()
+        while not done.wait(2):
+            speed = counted.sent / max(time.time() - t0, 0.1)
+            try:
+                self._call("POST", "/relay/job/" + jid, {
+                    "status": "sending", "percent": round(min(99, counted.sent / max(size, 1) * 100), 1),
+                    "speed": f"{speed / 1_048_576:.2f}MiB/s",
+                    "eta": f"{int((size - counted.sent) / speed)}s" if speed else ""})
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class _Counting:
+    """File wrapper that counts how much has been uploaded."""
+    def __init__(self, f):
+        self.f, self.sent = f, 0
+
+    def read(self, n=-1):
+        data = self.f.read(max(n, 256 * 1024) if n and n > 0 else n)
+        self.sent += len(data)
+        return data
 
 
 def start_worker(settings):
