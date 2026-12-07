@@ -20,7 +20,7 @@ from urllib.parse import quote, urlparse
 
 import engine
 
-KEY = os.environ.get("RELAY_KEY", "")
+KEY = os.environ.get("RELAY_KEY", "").strip().strip("\"'`").strip()   # forgive pasted spaces/quotes
 # sites that always block cloud servers -> straight to the laptop when it's online
 LAPTOP_SITES = ("youtube.com", "youtu.be", "instagram.com", "tiktok.com", "facebook.com", "fb.watch",
                 "x.com", "twitter.com", "threads.net")
