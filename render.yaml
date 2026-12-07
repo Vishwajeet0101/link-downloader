@@ -5,6 +5,6 @@ services:
     plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /manifest.json
-    envVars:   # open to everyone; set LOCK=1 to require APP_PIN again
+    envVars:   # set OPEN=1 to make the website public (no PIN)
       - key: APP_PIN
         sync: false   # Render asks you for the PIN (digits only) when you deploy

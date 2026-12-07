@@ -23,8 +23,8 @@ SETTINGS = HERE / "settings.json"
 # CLOUD=1: running as a public website. Then nobody counts as "the laptop", the PIN comes from the
 # APP_PIN secret, and laptop-only buttons (open folder, update, quit, QR) are off.
 CLOUD = os.environ.get("CLOUD") == "1"
-# The website is open to everyone unless LOCK=1 is set on Render (then APP_PIN is needed again).
-OPEN = CLOUD and os.environ.get("LOCK") != "1"
+# The website needs APP_PIN. OPEN=1 on Render makes it public (with limits on laptop downloads).
+OPEN = CLOUD and os.environ.get("OPEN") == "1"
 PORT = int(os.environ.get("PORT") or 8770)
 
 
@@ -258,7 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "Pick a format first."})
             if relay.VIA_LAPTOP.get(link) and relay.online():
                 job_id = relay.download_via_laptop(link, option, body.get("title", ""), int(body.get("count") or 1),
-                                                   body.get("label", "") if is_video else "", self._visitor())
+                                                   body.get("label", "") if is_video else "",
+                                                   self._visitor() if OPEN else None)
                 if not job_id:
                     return self._json(429, {"error": f"You've reached the YouTube/Instagram limit ({relay.PER_HOUR} downloads "
                                                      "an hour). Try again a bit later."})

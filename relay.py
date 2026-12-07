@@ -95,6 +95,8 @@ def save_answer(tid, body):
 
 
 def allow(visitor):
+    if visitor is None:              # private website (PIN): no hourly limit
+        return True
     now = time.time()
     times = [t for t in _used.get(visitor, []) if now - t < 3600]
     if len(times) >= PER_HOUR:
