@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 import engine
+import relay
 
 HERE = Path(__file__).resolve().parent
 SETTINGS = HERE / "settings.json"
@@ -182,6 +183,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/qr.svg" and self._local():
             return self._send(200, qr_svg(phone_url()), "image/svg+xml")
 
+        if path == "/relay/poll":
+            if not relay.check_key(self.headers.get("X-Relay-Key")):
+                return self._json(403, {"error": "Wrong relay key."})
+            return self._json(200, {"task": relay.next_task()})
         if not path.startswith("/api/"):
             return self._json(404, {"error": "Not found"})
         if not self._authorized(url.query):
@@ -190,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hello":
             return self._json(200, {"local": self._local(), "phoneUrl": phone_url() if self._local() else "",
                                     "ffmpeg": bool(engine.ffmpeg_dir()), "folder": "" if CLOUD else str(engine.OUT_DIR),
-                                    "setup": engine.SETUP, "cloud": CLOUD})
+                                    "setup": engine.SETUP, "cloud": CLOUD, "laptop": relay.online()})
         if path.startswith("/api/job/"):
             job = engine.JOBS.get(path.rsplit("/", 1)[-1])
             return self._json(200, job) if job else self._json(404, {"error": "Unknown download"})
@@ -222,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         path = url.path
+        if path.startswith("/relay/"):
+            return self._relay_post(path)
         if not self._authorized(url.query):
             return
         body = self._body()
@@ -233,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
             if not link.startswith(("http://", "https://")):
                 return self._json(400, {"error": "Paste a full link that starts with https://"})
             try:
-                return self._json(200, engine.get_info(link))
+                return self._json(200, self._info(link))
             except Exception as e:  # noqa: BLE001
                 return self._json(400, {"error": engine.friendly_error(e)})
         if path == "/api/download":
@@ -243,6 +250,9 @@ class Handler(BaseHTTPRequestHandler):
             plain = option in ("photo", "file")              # photos / direct files don't need ffmpeg
             if not link.startswith(("http://", "https://")) or not (is_video or plain or option in {o[0] for o in engine.AUDIO_OPTIONS}):
                 return self._json(400, {"error": "Pick a format first."})
+            if relay.VIA_LAPTOP.get(link) and relay.online():
+                return self._json(200, {"id": relay.download_via_laptop(
+                    link, option, body.get("title", ""), int(body.get("count") or 1), body.get("label", "") if is_video else "")})
             if not plain and not engine.ffmpeg_dir():
                 return self._json(400, {"error": "ffmpeg is missing on the laptop. Run: winget install Gyan.FFmpeg"})
             job_id = engine.start_download(link, option, body.get("title", ""), int(body.get("count") or 1),
@@ -274,6 +284,45 @@ class Handler(BaseHTTPRequestHandler):
                 restart_app()
             return self._json(200 if ok else 500, {"ok": ok, "log": log})
         self._json(404, {"error": "Not found"})
+
+
+    # ---------- website <-> laptop relay ----------
+
+    @staticmethod
+    def _info(link):
+        """Website: YouTube/Instagram go straight to the laptop; anything that fails here gets a 2nd try there."""
+        if relay.online() and relay.wants_laptop(link):
+            return relay.info_via_laptop(link)
+        relay.VIA_LAPTOP.pop(link, None)
+        try:
+            return engine.get_info(link)
+        except Exception:
+            if relay.online():
+                return relay.info_via_laptop(link)
+            raise
+
+    def _relay_post(self, path):
+        if not relay.check_key(self.headers.get("X-Relay-Key")):
+            return self._json(403, {"error": "Wrong relay key."})
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}") if n <= 5_000_000 else {}
+        except ValueError:
+            body = {}
+        kind, _, tid = path[len("/relay/"):].partition("/")
+        if kind == "info":
+            relay.save_answer(tid, body)
+        elif kind == "job":
+            relay.job_update(tid, body)
+        return self._json(200, {"ok": True})
+
+    def do_PUT(self):
+        url = urlparse(self.path)
+        if not url.path.startswith("/relay/upload/") or not relay.check_key(self.headers.get("X-Relay-Key")):
+            return self._json(403, {"error": "Not allowed"})
+        ok = relay.receive_file(url.path.rsplit("/", 1)[-1], parse_qs(url.query).get("name", [""])[0],
+                                int(self.headers.get("Content-Length") or 0), self.rfile)
+        self._json(200 if ok else 400, {"ok": ok})
 
 
 class DualStackServer(ThreadingHTTPServer):
@@ -448,6 +497,7 @@ async function hello() {
     $("pinCard").classList.add("hide"); $("app").classList.remove("hide");
     isLocal = j.local; isCloud = j.cloud;
     if (isCloud) $("recentNote").classList.remove("hide");
+    if (isCloud) $("err").textContent = j.laptop ? "" : "Laptop helper is offline - YouTube and Instagram may not work until Link Downloader is open on the laptop.";
     document.querySelectorAll(".laptop").forEach(el => el.classList.toggle("hide", !isLocal));
     if (isLocal) $("phoneUrl").textContent = j.phoneUrl;
     showSetup(j.setup);
@@ -526,6 +576,7 @@ async function poll(id) {
   $("barFill").style.width = j.percent + "%";
   if (j.status === "downloading") $("progText").textContent = `${Math.floor(j.percent)}%  ·  ${j.speed || ""}  ·  ${j.eta ? j.eta + " left" : ""}`;
   else if (j.status === "processing") $("progText").textContent = "Finishing up (joining video + audio / converting)…";
+  else if (j.status === "sending") $("progText").textContent = `Laptop is sending the file here… ${Math.floor(j.percent)}%`;
   else if (j.status === "queued") $("progText").textContent = "Waiting - other downloads are running, yours is next…";
   if (j.status === "done") return finished(j);
   if (j.status === "error") { $("prog").classList.add("hide"); $("dlErr").textContent = j.error; $("dl").disabled = false; return; }

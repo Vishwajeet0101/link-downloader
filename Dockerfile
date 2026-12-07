@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir -U "yt-dlp[default]" qrcode
 RUN useradd -m -u 1000 user
 USER user
 WORKDIR /home/user/app
-COPY --chown=user engine.py server.py cloud.py ./
+COPY --chown=user engine.py server.py relay.py cloud.py ./
 
 ENV CLOUD=1 PORT=10000 OUT_DIR=/tmp/downloads PYTHONUNBUFFERED=1
 EXPOSE 10000

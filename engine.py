@@ -134,13 +134,13 @@ def friendly_error(e):
     site = {"youtube": "YouTube", "instagram": "Instagram"}.get(tag.group(1).split(":")[0], tag.group(1).split(":")[0].title()) if tag else "The site"
     if "sign in to confirm" in low or "not a bot" in low:       # check first: this message also mentions cookies
         if CLOUD:
-            return ("YouTube is blocking this server (it does that to cloud servers). "
-                    "The laptop app still works for YouTube.")
+            return ("YouTube blocks this server (it does that to cloud servers). Open Link Downloader on "
+                    "the laptop - the website then downloads YouTube through it.")
         return "YouTube wants a sign-in for this video. Add cookies.txt to the Downloader folder and try again."
     if "login" in low or "private" in low or "rate-limit" in low or "cookies" in low:
         if CLOUD:
-            return (f"{site} is blocking this server or the post is private. "
-                    "The laptop app still works - or the website owner can add a cookies.txt login.")
+            return (f"{site} is blocking this server or the post is private. Open Link Downloader on "
+                    "the laptop - the website then downloads through it.")
         return (f"{site} needs a login for this (private post, or it is limiting downloads). "
                 "Put a cookies.txt from your browser in the Downloader folder and try again.")
     if "larger than max-filesize" in low or "file is larger" in low:
@@ -314,7 +314,7 @@ def get_info(url):
             site = info.get("extractor_key") or "The site"
             if CLOUD:
                 raise RuntimeError(f"{site} is blocking this server, so only the thumbnail came back. "
-                                   "The laptop app still works for this link.")
+                                   "Open Link Downloader on the laptop - the website then downloads through it.")
             raise RuntimeError(f"{site} didn't send the video (only its thumbnail). Click 'Update engine' "
                                "and try again.")
         try:
@@ -346,8 +346,8 @@ JOBS = {}
 _lock = threading.Lock()
 
 
-def _download_opts(option, job):
-    opts = _base_opts() | {"noplaylist": True, "paths": {"home": str(OUT_DIR), "temp": str(OUT_DIR / ".temp")}}
+def _download_opts(option, job, out):
+    opts = _base_opts() | {"noplaylist": True, "paths": {"home": str(out), "temp": str(out / ".temp")}}
     if CLOUD:
         opts["max_filesize"] = 2 * 1024 ** 3
     if option.startswith("f:"):
@@ -443,10 +443,10 @@ def _unique(path):
     return path
 
 
-def _download_plain(job, url, option):
+def _download_plain(job, url, option, out):
     if option == "file":
         probed = _probe_file(url)
-        return [_fetch(url, _unique(OUT_DIR / (probed[0] if probed else "download")), job)]
+        return [_fetch(url, _unique(out / (probed[0] if probed else "download")), job)]
     urls = _photo_urls(_extract(url))
     if not urls:
         raise RuntimeError("No photos found at this link.")
@@ -454,40 +454,42 @@ def _download_plain(job, url, option):
     files = []
     for i, u in enumerate(urls):
         stem = f"{base} {i + 1}" if len(urls) > 1 else base
-        files.append(_fetch(u, OUT_DIR / stem, job, i, len(urls)))
+        files.append(_fetch(u, out / stem, job, i, len(urls)))
     return files
 
 
-def _run(job, url, option):
+def _run(job, url, option, out):
     import yt_dlp
     try:
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        out.mkdir(parents=True, exist_ok=True)
         job["status"] = "queued"
         with MAX_JOBS:
             job["status"] = "starting"
             if option in ("photo", "file"):
-                files = _download_plain(job, url, option)
+                files = _download_plain(job, url, option, out)
             else:
-                with yt_dlp.YoutubeDL(_download_opts(option, job)) as ydl:
+                with yt_dlp.YoutubeDL(_download_opts(option, job, out)) as ydl:
                     files = _collect_files(ydl.extract_info(url, download=True))
         if not files:
             raise RuntimeError("Download finished but no file was found.")
         if len(files) > 1:                 # Instagram carousel -> items in a folder + one zip for the phone
             name = "".join(c for c in (job["title"] or files[0].stem) if c not in r'<>:"/\|?*').strip()[:80] or "Post"
-            folder = OUT_DIR / name
+            folder = out / name
             folder.mkdir(exist_ok=True)
-            zpath = OUT_DIR / f"{name} ({len(files)} items).zip"
+            zpath = out / f"{name} ({len(files)} items).zip"
             with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED) as z:
                 for f in files:
                     z.write(f, f.name)
                     shutil.move(str(f), str(folder / f.name))
             files = [zpath]
-        job.update(status="done", percent=100, file=files[0].name, size=human_size(files[0].stat().st_size))
+        job.update(status="done", percent=100, file=files[0].name, path=str(files[0]),
+                   size=human_size(files[0].stat().st_size))
     except Exception as e:  # noqa: BLE001 - every failure becomes a message in the page
         job.update(status="error", error=friendly_error(e))
 
 
-def start_download(url, option, title="", count=1, label=""):
+def start_download(url, option, title="", count=1, label="", out_dir=None):
+    """out_dir: where the file goes (the website relay uses a temp folder instead of Downloads)."""
     job_id = uuid.uuid4().hex[:10]
     stages = (count or 1) * (2 if option[:1] == "v" else 1)     # video = 2 streams (picture + sound)
     label = "".join(ch for ch in str(label) if ch.isalnum())[:10]     # e.g. "1080p"
@@ -495,7 +497,7 @@ def start_download(url, option, title="", count=1, label=""):
            "option": option, "count": count or 1, "stage": 0, "stages": stages, "started": time.time()}
     with _lock:
         JOBS[job_id] = job
-    threading.Thread(target=_run, args=(job, url, option), daemon=True).start()
+    threading.Thread(target=_run, args=(job, url, option, Path(out_dir) if out_dir else OUT_DIR), daemon=True).start()
     return job_id
 
 

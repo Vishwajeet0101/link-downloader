@@ -9,3 +9,10 @@ Works on laptop and phone browsers. A PIN is required; files are deleted from th
 - Set `APP_PIN` (digits) as an environment variable.
 
 Only download content you have the right to save.
+
+## YouTube / Instagram on the website
+
+Those sites block cloud servers, so the website hands their links to the owner's laptop:
+set a `RELAY_KEY` env var on Render, and put the same key in the laptop app's `settings.json`
+(`relay_url` + `relay_key`). While Link Downloader runs on the laptop, it fetches the video on
+the home internet and uploads it back here. Other links still download on the server.
